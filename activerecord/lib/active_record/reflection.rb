@@ -189,6 +189,12 @@ module ActiveRecord
         false
       end
 
+      # Whether this reads one record of its owner's by a key of its own. One
+      # that reads through links does not: those links read it.
+      def reads_one_record?
+        has_one? && !through_reflection?
+      end
+
       def table_name
         klass.table_name
       end

@@ -1227,6 +1227,34 @@ class AssociationScopeLimitSingularTest < ActiveRecord::TestCase
       assert_limits_per_record :eager_load, :newest_post
     end
 
+    # The query reads one record for each owner, rather than every one it
+    # orders for the first of each to be kept.
+    def test_preload_reads_one_record_for_each_owner
+      queries = capture_sql { SingularAuthor.preload(:newest_post).order(:id).to_a }
+      assert_match(/ROW_NUMBER|LATERAL/, queries.join("\n"))
+    end
+
+    # Where the database can do neither, nothing the scope asked for is left
+    # out, so the records are read as they were and nothing is said about it.
+    def test_preload_reads_them_all_without_partitioning
+      expected = SingularAuthor.preload(:newest_post).order(:id).map { |it| it.newest_post&.id }
+      assert_predicate expected.compact, :any?
+
+      ActiveRecord::Associations.instance_variable_get(:@scope_limits_ignored).clear
+      log = StringIO.new
+      authors = nil
+
+      queries = ActiveRecord::Base.with(logger: ActiveSupport::Logger.new(log)) do
+        without_partitioning do
+          capture_sql { authors = SingularAuthor.preload(:newest_post).order(:id).to_a }
+        end
+      end
+
+      assert_no_match(/ROW_NUMBER|LATERAL/, queries.join("\n"))
+      assert_no_match(/limits_per_record/, log.string)
+      assert_equal expected, authors.map { |it| it.newest_post&.id }
+    end
+
     # The record in between is loaded on its own, but the chain the query joins
     # reads every one of the owner's, so the record it picks is the one loading
     # the association picks, whichever strategy reads it.
@@ -1243,6 +1271,14 @@ class AssociationScopeLimitSingularTest < ActiveRecord::TestCase
   end
 
   private
+    # Neither a LATERAL subquery nor a window function to apply the limit with.
+    def without_partitioning(&block)
+      connection = ActiveRecord::Base.lease_connection
+      connection.stub(:supports_lateral_joins?, false) do
+        connection.stub(:supports_window_functions?, false, &block)
+      end
+    end
+
     # Loading the association on its own is what it means for one owner.
     def assert_limits_per_record(strategy, name)
       authors = SingularAuthor.public_send(strategy, name).order(:id).to_a
